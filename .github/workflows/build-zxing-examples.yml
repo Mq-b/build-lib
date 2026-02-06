@@ -1,0 +1,117 @@
+name: Build zxing-cpp Examples (Simple)
+
+# 手动触发或推送时自动运行
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  build-examples:
+    name: Build All Examples
+    runs-on: windows-latest
+
+    steps:
+    - name: Clone zxing-cpp repository
+      run: |
+        git clone --recursive https://github.com/zxing-cpp/zxing-cpp.git
+        cd zxing-cpp
+        git submodule update --init --recursive
+
+    - name: Setup MSVC
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Configure with CMake
+      working-directory: zxing-cpp
+      run: |
+        cmake -S . -B build `
+          -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} `
+          -DBUILD_SHARED_LIBS=OFF `
+          -DZXING_EXAMPLES=ON `
+          -DZXING_BLACKBOX_TESTS=OFF `
+          -DZXING_UNIT_TESTS=OFF `
+          -DZXING_PYTHON_MODULE=OFF `
+          -DZXING_C_API=OFF
+
+    - name: Build all targets
+      working-directory: zxing-cpp
+      run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 8
+
+    - name: List all build outputs
+      working-directory: zxing-cpp
+      shell: pwsh
+      run: |
+        Write-Host "=== All EXE files ==="
+        Get-ChildItem -Path build -Filter "*.exe" -Recurse | ForEach-Object { $_.FullName }
+        Write-Host "`n=== All DLL files ==="
+        Get-ChildItem -Path build -Filter "*.dll" -Recurse | ForEach-Object { $_.FullName }
+        Write-Host "`n=== All LIB files ==="
+        Get-ChildItem -Path build -Filter "*.lib" -Recurse | ForEach-Object { $_.FullName }
+
+    - name: Package examples and dependencies
+      working-directory: zxing-cpp
+      shell: pwsh
+      run: |
+        # 创建发布目录
+        $releaseDir = "zxing-cpp-release"
+        New-Item -ItemType Directory -Force -Path $releaseDir/bin
+        New-Item -ItemType Directory -Force -Path $releaseDir/lib
+        New-Item -ItemType Directory -Force -Path $releaseDir/include
+
+        # 复制所有 EXE 文件
+        Get-ChildItem -Path build -Filter "*.exe" -Recurse | ForEach-Object {
+          Write-Host "Copying: $($_.Name)"
+          Copy-Item $_.FullName -Destination "$releaseDir/bin/" -Force
+        }
+
+        # 复制 DLL 文件
+        Get-ChildItem -Path build -Filter "*.dll" -Recurse | ForEach-Object {
+          Copy-Item $_.FullName -Destination "$releaseDir/bin/" -Force
+        }
+
+        # 复制 LIB 文件
+        Get-ChildItem -Path build -Filter "*.lib" -Recurse | Where-Object {
+          $_.Name -match "ZXing"
+        } | ForEach-Object {
+          Copy-Item $_.FullName -Destination "$releaseDir/lib/" -Force
+        }
+
+        # 复制头文件
+        if (Test-Path "core/src") {
+          Copy-Item -Path "core/src/*" -Destination "$releaseDir/include/" -Recurse -Force -Include "*.h"
+        }
+
+        # 创建说明文件
+        $buildDate = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+        $buildType = "${{ env.BUILD_TYPE }}"
+        $line1 = "# zxing-cpp Build Artifacts"
+        $line2 = "Build Date: $buildDate"
+        $line3 = "Build Type: $buildType"
+        $line4 = "Platform: Windows (MSVC)"
+        $line5 = "## Contents"
+        $line6 = "- bin/: All example executables and DLLs"
+        $line7 = "- lib/: Static/import libraries"
+        $line8 = "- include/: Header files"
+        $line9 = "## Examples"
+        $line10 = "All example programs are in the bin/ directory. Run them directly or check the zxing-cpp documentation for usage."
+        $readmeContent = "$line1`n`n$line2`n$line3`n$line4`n`n$line5`n`n$line6`n$line7`n$line8`n`n$line9`n`n$line10"
+        $readmeContent | Out-File -FilePath "$releaseDir/README.txt" -Encoding UTF8
+
+        Write-Host "`n=== Release Package Contents ==="
+        Get-ChildItem -Path $releaseDir -Recurse
+
+    - name: Upload complete package
+      uses: actions/upload-artifact@v4
+      with:
+        name: zxing-cpp-windows-complete
+        path: zxing-cpp/zxing-cpp-release/**/*
+        retention-days: 30
+
+    - name: Upload examples only
+      uses: actions/upload-artifact@v4
+      with:
+        name: zxing-cpp-examples-only
+        path: zxing-cpp/zxing-cpp-release/bin/*.exe
+        retention-days: 30

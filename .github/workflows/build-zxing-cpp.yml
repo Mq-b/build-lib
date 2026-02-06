@@ -1,0 +1,159 @@
+name: Build zxing-cpp with Examples
+
+# 触发条件：推送到 master 分支或手动触发
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+  ZXING_VERSION: master  # 可以改为特定版本标签，如 v2.2.1
+
+jobs:
+  # Windows MSVC 构建任务
+  build-windows-msvc:
+    name: Build on Windows with MSVC
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout zxing-cpp repository
+      uses: actions/checkout@v4
+      with:
+        repository: zxing-cpp/zxing-cpp
+        ref: ${{ env.ZXING_VERSION }}
+        submodules: recursive
+        path: zxing-cpp
+
+    - name: Setup MSVC
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Configure CMake
+      working-directory: zxing-cpp
+      run: >
+        cmake -S . -B build
+        -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
+        -DBUILD_SHARED_LIBS=OFF
+        -DZXING_EXAMPLES=ON
+        -DZXING_BLACKBOX_TESTS=OFF
+        -DZXING_UNIT_TESTS=OFF
+        -DZXING_PYTHON_MODULE=OFF
+
+    - name: Build zxing-cpp and all examples
+      working-directory: zxing-cpp
+      run: cmake --build build -j8 --config ${{ env.BUILD_TYPE }}
+
+    - name: Collect build artifacts
+      shell: pwsh
+      working-directory: zxing-cpp
+      run: |
+        # 创建输出目录
+        New-Item -ItemType Directory -Force -Path artifacts/examples
+        New-Item -ItemType Directory -Force -Path artifacts/libs
+
+        # 收集 example 可执行文件
+        Get-ChildItem -Path build -Filter "*.exe" -Recurse |
+          Where-Object { $_.DirectoryName -match "example" } |
+          Copy-Item -Destination artifacts/examples -Force
+
+        # 收集库文件
+        Get-ChildItem -Path build -Filter "*.lib" -Recurse |
+          Where-Object { $_.Name -match "ZXing" } |
+          Copy-Item -Destination artifacts/libs -Force
+
+        Get-ChildItem -Path build -Filter "*.dll" -Recurse |
+          Where-Object { $_.Name -match "ZXing" } |
+          Copy-Item -Destination artifacts/libs -Force
+
+        # 如果有 include 目录，也复制过来
+        if (Test-Path "core") {
+          Copy-Item -Path "core" -Destination "artifacts/include" -Recurse -Force
+        }
+
+        # 列出所有收集的文件
+        Write-Host "Collected artifacts:"
+        Get-ChildItem -Path artifacts -Recurse
+
+    - name: Upload examples artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: zxing-cpp-windows-msvc-examples
+        path: zxing-cpp/artifacts/examples/*
+        if-no-files-found: warn
+
+    - name: Upload libraries artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: zxing-cpp-windows-msvc-libs
+        path: zxing-cpp/artifacts/libs/*
+        if-no-files-found: warn
+
+    - name: Upload complete build
+      uses: actions/upload-artifact@v4
+      with:
+        name: zxing-cpp-windows-msvc-complete
+        path: zxing-cpp/artifacts/**/*
+        if-no-files-found: warn
+
+  # 可选：多版本 MSVC 构建
+  build-windows-msvc-matrix:
+    name: Build on Windows (Multiple Configs)
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        build_type: [Release, Debug]
+        shared_libs: [ON, OFF]
+      fail-fast: false
+
+    steps:
+    - name: Checkout zxing-cpp repository
+      uses: actions/checkout@v4
+      with:
+        repository: zxing-cpp/zxing-cpp
+        ref: ${{ env.ZXING_VERSION }}
+        submodules: recursive
+        path: zxing-cpp
+
+    - name: Setup MSVC
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Configure CMake
+      working-directory: zxing-cpp
+      run: >
+        cmake -S . -B build
+        -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }}
+        -DZXING_EXAMPLES=ON
+        -DZXING_BLACKBOX_TESTS=OFF
+        -DZXING_UNIT_TESTS=OFF
+        -DZXING_PYTHON_MODULE=OFF
+
+    - name: Build
+      working-directory: zxing-cpp
+      run: cmake --build build -j8 --config ${{ matrix.build_type }}
+
+    - name: Collect artifacts
+      shell: pwsh
+      working-directory: zxing-cpp
+      run: |
+        New-Item -ItemType Directory -Force -Path artifacts
+
+        # 收集所有构建产物
+        $buildType = "${{ matrix.build_type }}"
+        $sharedLibs = "${{ matrix.shared_libs }}"
+
+        # 查找并复制可执行文件和库
+        Get-ChildItem -Path build -Include "*.exe","*.dll","*.lib" -Recurse |
+          Copy-Item -Destination artifacts -Force -ErrorAction SilentlyContinue
+
+        Write-Host "Build artifacts collected for $buildType (Shared: $sharedLibs)"
+        Get-ChildItem -Path artifacts
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: zxing-cpp-${{ matrix.build_type }}-shared_${{ matrix.shared_libs }}
+        path: zxing-cpp/artifacts/*
+        if-no-files-found: warn
